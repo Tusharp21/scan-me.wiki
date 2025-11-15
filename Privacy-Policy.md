@@ -1,5 +1,5 @@
 # Privacy Policy – Scan Me
-**Last Updated:** DD/MM/YYYY
+**Last Updated:** 16/11/2025
 
 ---
 
