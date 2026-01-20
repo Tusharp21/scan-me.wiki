@@ -1,7 +1,7 @@
 # QR Code Scan Me - Frappe Application
 
 **Version:** 1.0  
-**Compatible with:** Frappe v15+ / ERPNext v15+
+**Compatible with:** Frappe v13+ / ERPNext v13+
 
 ---
 
