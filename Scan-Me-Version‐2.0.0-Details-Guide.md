@@ -62,15 +62,12 @@ bench get-app https://github.com/Tusharp21/scan_me
 bench install-app scan_me
 ```
 
-That's all. The `after_install` hook auto-downloads Playwright's Chromium
-(~200 MB) so PDF generation works immediately. `bench migrate` re-runs the
-same hook but only downloads if Chromium is missing.
+That's all. The `after_install` hook auto-downloads Playwright's `chromium-headless-shell` (~110 MB) so PDF generation works immediately. The browser is cached at `{bench_path}/playwright-browsers/` — bench-local, not user-global — so the cache survives Playwright pip upgrades and one cache serves the whole bench. `bench migrate` re-runs the same hook and re-validates the cache via Playwright's `INSTALLATION_COMPLETE` marker; stale or partial downloads trigger a fresh install automatically.
 
-**Fallback** — if auto-download fails (restricted network, no write access to
-the browser cache, etc.), run this once on the server:
+**Fallback** — if auto-download fails (restricted network, no write access to the cache, etc.), run this once on the server from your bench directory:
 
 ```bash
-./env/bin/python -m playwright install chromium
+PLAYWRIGHT_BROWSERS_PATH=$(pwd)/playwright-browsers ./env/bin/python -m playwright install chromium-headless-shell
 ```
 
 Scan Me logs a clear message pointing to this command if the auto-install couldn't complete.
@@ -137,6 +134,13 @@ With multi-signer on, other users can add their own Verified QR for the same doc
 
 Menu (⋮) additionally offers: Print, Open in Full Page, Email with Attachment, Copy PDF Link, Refresh Preview, Back to Document.
 
+**Two PDF pipelines, one app:** Scan Me ships two separate PDF paths on the same print formats.
+
+- **Advanced Print button** (recommended) → `generate_chrome_pdf` → headless Chromium via Playwright. No external binary required on the server — the Chromium browser is auto-installed post-setup (see Installation). Bypasses the print format's `pdf_generator` field entirely.
+- **Frappe's standard Print button** on the same print format → uses the format's `pdf_generator` value (`"wkhtmltopdf"` on the bundled formats, Frappe's built-in default). Requires `wkhtmltopdf` to be installed on the bench server.
+
+Recommendation: use the Advanced Print button for anything that should render consistently across setups. The standard button works when `wkhtmltopdf` is installed; otherwise Frappe returns an engine error and the user should switch to the Advanced button.
+
 ### 🌐 Verify a Document
 
 Anyone can visit `/verify_document/` on your site — no login required.
@@ -187,11 +191,12 @@ The `class="scan-me-qr"` marker on `qr_img` / `qr_link_img` / `verify_qr_img` le
 | Name | Doctype | Use |
 |---|---|---|
 | Sales Invoice Scan Me | Sales Invoice | Full-featured invoice |
-| SO | Sales Order | Sample Sales Order format |
 | Basic HTML Template by Scan Me | (Sales Invoice; retargetable) | Minimal starter — duplicate for your own formats |
-| Letter Head By Scan Me | — | Starter letter head (fixture) |
+| Letter Head By Scan Me | — | Reference letter head (fixture, not set as default) |
 
 All are "standard" formats — duplicate via **Print Format → ⋮ → Duplicate**, rename, retarget doctype if needed, and customize.
+
+For best practices, the complete utility-class reference, body-header/footer extraction, and worked examples, see **[PRINT_FORMAT_GUIDE.md](PRINT_FORMAT_GUIDE.md)**.
 
 ### 📏 Limits & Rate Limits
 
@@ -235,17 +240,31 @@ All are "standard" formats — duplicate via **Print Format → ⋮ → Duplicat
 
 ```
 scan_me/
+├── __init__.py                      version + PLAYWRIGHT_BROWSERS_PATH bootstrap
 ├── hooks.py                         app metadata, fixtures, jinja methods
+├── install.py                       Chromium auto-install (bench-local cache)
 ├── pyproject.toml                   Python deps
 ├── patches.txt                      ordered patch list
-├── fixtures/letter_head.json        bundled Letter Head
+├── fixtures/letter_head.json        reference Letter Head (is_default: 0)
 ├── patches/v0_0_1/                  settings backfill patches
 ├── public/js/
 │   ├── generate_qr.js               form button → Verified QR
 │   └── hardcopy_button.js           injects Advanced Print icon
 ├── www/verify_document/             public verify page
 ├── api/
-│   ├── pdf.py                       generate_chrome_pdf + helpers
+│   ├── pdf/                         Chromium PDF pipeline (package)
+│   │   ├── __init__.py              re-exports generate_chrome_pdf
+│   │   ├── generator.py             whitelisted entry point + orchestration
+│   │   ├── assembly.py              multi-copy merge + page-mode rendering
+│   │   ├── attach.py                attach-to-doc helper
+│   │   ├── css.py                   PRINT_CSS (base + edge-cases + utility classes)
+│   │   ├── images.py                base64 embed + path-traversal guard
+│   │   ├── letterhead.py            Letter Head + body-header/footer extraction
+│   │   ├── options.py               JSON options schema parsing
+│   │   ├── pades.py                 PAdES signing dispatch
+│   │   ├── qr.py                    in-PDF QR overlay
+│   │   ├── signature.py             per-page "Signature valid" stamp
+│   │   └── watermark.py             rotated overlay watermark
 │   └── verify_document_qr.py        public verify endpoint
 ├── utils/
 │   ├── generate_qr.py               Verified QR creation
@@ -254,13 +273,12 @@ scan_me/
 │   └── verification.py              hash, payload encode/decode, settings
 └── scan_me/
     ├── doctype/
-    │   ├── scan_me_settings/        Single — tabbed form
-    │   ├── scan_me_doctype/         child table (allowlist)
+    │   ├── scan_me_settings/        Single — tabbed form + row validate()
+    │   ├── scan_me_doctype/         child table (allowlist; validate on parent)
     │   └── verified_qr/             signature records (with lock)
     ├── page/scan_me_print/          Advanced Print desk page
     └── print_format/
         ├── sales_invoice_scan_me/
-        ├── so/
         └── basic_html_template_by_scan_me/
 ```
 
@@ -284,7 +302,7 @@ scan_me/
 
 | Endpoint | Purpose |
 |---|---|
-| `scan_me.api.pdf.generate_chrome_pdf(doctype, name, print_format, letter_head, options, preview_mode)` | Render Chromium PDF |
+| `scan_me.api.pdf.generator.generate_chrome_pdf(doctype, name, print_format, letter_head, options, preview_mode)` | Render Chromium PDF (also resolvable as `scan_me.api.pdf.generate_chrome_pdf` via the package re-export) |
 | `scan_me.utils.generate_qr.generate_verified_qr(doctype, docname, signature_data)` | Create Verified QR |
 | `scan_me.scan_me.doctype.scan_me_settings.scan_me_settings.get_dialog_settings()` | Dialog toggles + signature_type + watermark_mode |
 | `scan_me.scan_me.doctype.scan_me_settings.scan_me_settings.get_form_integration()` | Allowlist + Advanced Print button visibility |
@@ -384,7 +402,7 @@ Five post-model-sync patches backfill defaults on existing installs (all idempot
 - **New signable doctype** — add a row in Scan Me Settings → Allowed Documents. No code.
 - **Custom QR content** — pass `qr_source: "Custom Text"` with `qr_custom_text` in the options payload.
 - **Custom stored signature** — add `user_signature` (Attach Image) Custom Field to User, then turn on "Use Stored User Signature Only".
-- **Custom watermark source** — override `_resolve_watermark_text` in `api/pdf.py` or preprocess `watermark_text` client-side.
+- **Custom watermark source** — override `_resolve_watermark_text` in `api/pdf/watermark.py` or preprocess `watermark_text` client-side.
 - **CA-issued PAdES cert** — drop your `.pfx` at `sites/<site>/private/files/scan_me/signing.pfx`, update password in `site_config.json`.
 
 ### 📚 Dependencies
